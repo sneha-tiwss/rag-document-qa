@@ -49,7 +49,7 @@ from app.api.routes.documents import (
     search_chunks,
     store_embeddings,
 )
-from app.core.config import get_settings
+from app.core.config import get_settings, is_local_model_path
 from app.llm.base.base_provider import BaseLLMProvider
 from app.llm.provider_factory import create_llm_provider
 from app.services.document_processing.pdf_extractor import extract_pdf_text
@@ -234,6 +234,9 @@ class EvaluationRun:
     results_by_mode: dict[str, list[CaseResult]] = field(default_factory=dict)
     hybrid_candidate_k: int | None = None
     rrf_k: int | None = None
+    # Pinned Hugging Face commit of ``embedding_model``. None when no revision
+    # applied: a local model folder, or a run built without one (in tests).
+    embedding_model_revision: str | None = None
 
     def mode_results(self) -> dict[str, list[CaseResult]]:
         return self.results_by_mode or {self.config.modes()[0]: self.cases}
@@ -532,6 +535,9 @@ async def run_evaluation(
         started_at=started_at,
         finished_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
         embedding_model=settings.embedding_model_name,
+        embedding_model_revision=(
+            None if is_local_model_path(settings.embedding_model_name) else settings.embedding_model_revision
+        ),
         chunk_size=settings.chunk_size,
         chunk_overlap=settings.chunk_overlap,
         results_by_mode=results_by_mode,

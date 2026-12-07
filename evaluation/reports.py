@@ -24,7 +24,10 @@ from evaluation.comparison import compare_modes, compare_with_baseline, compare_
 from evaluation.pipeline import CaseResult, EvaluationRun
 
 
-REPORT_FORMAT_VERSION = "1.0"
+# 1.0: the archived reports in evaluation/baselines/.
+# 1.1: adds configuration.embedding_model_revision and baseline_check.notes.
+# Readers use .get() for fields added after 1.0, so 1.0 reports stay readable.
+REPORT_FORMAT_VERSION = "1.1"
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 DETERMINISTIC_NOTE = (
@@ -307,6 +310,7 @@ def build_report(
             k_values,
             dataset_sha256=run.dataset_sha256,
             embedding_model=run.embedding_model,
+            embedding_model_revision=run.embedding_model_revision,
             chunk_size=run.chunk_size,
             chunk_overlap=run.chunk_overlap,
         )
@@ -366,6 +370,7 @@ def build_report(
             "chunk_size": run.chunk_size,
             "chunk_overlap": run.chunk_overlap,
             "embedding_model": run.embedding_model,
+            "embedding_model_revision": run.embedding_model_revision,
             "vector_store": "temporary local Qdrant directory, deleted after the run",
             "answer_generation": {
                 "enabled": config.generate_answers,
@@ -444,7 +449,8 @@ def render_markdown(report: dict[str, Any]) -> str:
         f"({dataset['case_count']} questions: {dataset['answerable_cases']} answerable, "
         f"{dataset['unanswerable_cases']} unanswerable)",
         f"- Dataset SHA-256: `{dataset['sha256']}`",
-        f"- Embedding model: `{config['embedding_model']}`; chunk size {config['chunk_size']}, "
+        f"- Embedding model: `{config['embedding_model']}` at revision "
+        f"`{config.get('embedding_model_revision') or 'not recorded'}`; chunk size {config['chunk_size']}, "
         f"overlap {config['chunk_overlap']}; retrieval depth {config['retrieval_depth']}",
         f"- Retrieval mode: {config['retrieval_mode']}"
         + (f" (evaluated: {', '.join(config['modes_evaluated'])})" if len(config["modes_evaluated"]) > 1 else "")
@@ -780,6 +786,10 @@ def _render_baseline_check(check: dict[str, Any] | None) -> list[str]:
         "",
     ]
     lines += [f"- {difference}" for difference in check["differences"]] or ["No differences."]
+    notes = check.get("notes") or []
+    if notes:
+        lines.append("")
+        lines += [f"- Note: {note}" for note in notes]
     lines.append("")
     return lines
 

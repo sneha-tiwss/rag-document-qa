@@ -252,3 +252,25 @@ def test_write_reports_creates_a_new_run_directory_each_time(tmp_path) -> None:
     assert first_json.name == "report.json" and first_md.name == "report.md"
     assert json.loads(first_json.read_text())["dataset"]["sha256"] == "abc123"
     assert first_md.read_text().startswith("# RAG Evaluation Report")
+
+
+def test_report_records_embedding_model_name_and_revision(tmp_path) -> None:
+    run = make_run(tmp_path, answers=False, judge=False)
+    run.embedding_model_revision = "a" * 40
+
+    report = build_report(run)
+
+    assert report["configuration"]["embedding_model"] == "fake-embedder"
+    assert report["configuration"]["embedding_model_revision"] == "a" * 40
+    assert f"- Embedding model: `fake-embedder` at revision `{'a' * 40}`;" in render_markdown(report)
+
+
+def test_report_without_a_revision_says_it_was_not_recorded(tmp_path) -> None:
+    report = build_report(make_run(tmp_path, answers=False, judge=False))
+
+    assert report["configuration"]["embedding_model_revision"] is None
+    assert "- Embedding model: `fake-embedder` at revision `not recorded`;" in render_markdown(report)
+
+
+def test_new_reports_declare_format_version_1_1(tmp_path) -> None:
+    assert build_report(make_run(tmp_path, answers=False, judge=False))["report_format_version"] == "1.1"

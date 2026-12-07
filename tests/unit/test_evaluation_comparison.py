@@ -5,6 +5,7 @@ import json
 
 import pytest
 
+from app.core.config import DEFAULT_EMBEDDING_MODEL_REVISION
 from app.services.retrieval.semantic_retriever import RetrievedChunk
 from evaluation.comparison import (
     DEFAULT_BASELINE_PATH,
@@ -183,6 +184,7 @@ def test_load_baseline_reads_the_stage20_report_without_changing_it() -> None:
     assert baseline["overall"]["k=5"]["recall"] == 0.9444
     assert baseline["first_relevant_rank"]["GW-001"] is None
     assert len(baseline["first_relevant_rank"]) == 18  # answerable questions only
+    assert baseline["embedding_model_revision"] is None  # the Stage 20 report predates the field
 
 
 def test_baseline_load_errors(tmp_path) -> None:
@@ -197,9 +199,13 @@ def test_baseline_load_errors(tmp_path) -> None:
         load_baseline(bad)
 
 
+REVISION = "1" * 40
+
+
 def baseline_dict(**overrides):
     baseline = {
         "path": "b.json", "started_at": "t", "dataset_sha256": "abc", "embedding_model": "m",
+        "embedding_model_revision": REVISION,
         "chunk_size": 1000, "chunk_overlap": 200, "retrieval_mode": "semantic",
         "overall": {"k=1": {"precision": 0.75, "recall": 0.75, "mrr": 0.75, "hit_rate": 0.75}},
         "first_relevant_rank": {"GW-001": None, "TRV-001": 1, "HB-003": 1, "ATL-002": 1},
@@ -208,9 +214,16 @@ def baseline_dict(**overrides):
     return baseline
 
 
-def check(baseline, ranks):
+def check(baseline, ranks, revision=REVISION):
     return compare_with_baseline(
-        baseline, results(ranks), (1,), dataset_sha256="abc", embedding_model="m", chunk_size=1000, chunk_overlap=200
+        baseline,
+        results(ranks),
+        (1,),
+        dataset_sha256="abc",
+        embedding_model="m",
+        chunk_size=1000,
+        chunk_overlap=200,
+        embedding_model_revision=revision,
     )
 
 
@@ -224,6 +237,7 @@ def test_baseline_reproduced() -> None:
         "comparable": True,
         "reproduced": True,
         "differences": [],
+        "notes": [],
     }
 
 
@@ -240,6 +254,105 @@ def test_baseline_with_different_dataset_or_model_is_not_comparable() -> None:
 
     assert outcome["comparable"] is False and outcome["reproduced"] is False
     assert "dataset file differs from the baseline's" in outcome["differences"]
+
+
+REPRODUCING_RANKS = {"GW-001": None, "TRV-001": 1, "HB-003": 1, "ATL-002": 1}
+
+
+def test_baseline_with_a_different_revision_is_not_comparable() -> None:
+    outcome = check(baseline_dict(), REPRODUCING_RANKS, revision="2" * 40)
+
+    assert outcome["comparable"] is False and outcome["reproduced"] is False
+    assert outcome["differences"] == [f"embedding model revision differs: {REVISION} vs {'2' * 40}"]
+
+
+@pytest.mark.parametrize("missing", ["baseline", "run"])
+def test_unrecorded_revision_is_noted_not_assumed_equal(missing) -> None:
+    baseline = baseline_dict(embedding_model_revision=None) if missing == "baseline" else baseline_dict()
+    outcome = check(baseline, REPRODUCING_RANKS, revision=None if missing == "run" else REVISION)
+
+    # Older reports stay comparable on what they did record ...
+    assert outcome["comparable"] is True and outcome["reproduced"] is True
+    assert outcome["differences"] == []
+    # ... but the check says the revision itself was not compared.
+    assert len(outcome["notes"]) == 1
+    assert "revisions were not compared" in outcome["notes"][0]
+    assert outcome["notes"][0].startswith("the baseline report" if missing == "baseline" else "this run")
+
+
+# The three reports archived before the revision field existed (format 1.0).
+# Named explicitly so that baselines archived later, in format 1.1, are not
+# expected to match these assertions.
+ARCHIVED_1_0_REPORTS = tuple(
+    DEFAULT_BASELINE_PATH.parent / name
+    for name in (
+        "stage20_semantic_minilm.json",
+        "stage21d_dev_semantic_vs_hybrid.json",
+        "stage21e_heldout_semantic_vs_hybrid.json",
+    )
+)
+
+
+def test_archived_reports_are_format_1_0() -> None:
+    for path in ARCHIVED_1_0_REPORTS:
+        assert json.loads(path.read_bytes())["report_format_version"] == "1.0"
+
+
+def stage20_check(baseline, revision):
+    """Compare the Stage 20 ranks with themselves, so only the metadata rules decide the outcome."""
+
+    return compare_with_baseline(
+        baseline,
+        results(baseline["first_relevant_rank"]),
+        (),
+        dataset_sha256=baseline["dataset_sha256"],
+        embedding_model=baseline["embedding_model"],
+        chunk_size=baseline["chunk_size"],
+        chunk_overlap=baseline["chunk_overlap"],
+        embedding_model_revision=revision,
+    )
+
+
+def test_format_1_0_baseline_against_a_1_1_run_is_comparable_but_revision_is_not_verified() -> None:
+    outcome = stage20_check(load_baseline(), DEFAULT_EMBEDDING_MODEL_REVISION)
+
+    assert outcome["comparable"] is True and outcome["reproduced"] is True
+    assert outcome["differences"] == []
+    assert outcome["notes"] == [
+        "the baseline report does not record an embedding model revision, so the revisions were not compared"
+    ]
+
+
+def format_1_1_copy(tmp_path, revision):
+    report = json.loads(DEFAULT_BASELINE_PATH.read_bytes())
+    report["report_format_version"] = "1.1"
+    report["configuration"]["embedding_model_revision"] = revision
+    path = tmp_path / "format_1_1.json"
+    path.write_text(json.dumps(report), encoding="utf-8")
+    return path
+
+
+def test_format_1_1_baselines_compare_recorded_revisions(tmp_path) -> None:
+    same = stage20_check(load_baseline(format_1_1_copy(tmp_path, DEFAULT_EMBEDDING_MODEL_REVISION)), DEFAULT_EMBEDDING_MODEL_REVISION)
+    assert same["comparable"] is True and same["reproduced"] is True
+    assert same["differences"] == [] and same["notes"] == []
+
+    other = stage20_check(load_baseline(format_1_1_copy(tmp_path, "c" * 40)), DEFAULT_EMBEDDING_MODEL_REVISION)
+    assert other["comparable"] is False and other["reproduced"] is False
+    assert other["differences"] == [
+        f"embedding model revision differs: {'c' * 40} vs {DEFAULT_EMBEDDING_MODEL_REVISION}"
+    ]
+
+
+def test_archived_reports_without_a_revision_still_load_unchanged() -> None:
+    for path in ARCHIVED_1_0_REPORTS:
+        before = path.read_bytes()
+        assert "embedding_model_revision" not in json.loads(before)["configuration"]
+
+        assert load_baseline(path)["embedding_model_revision"] is None
+        if json.loads(before).get("comparison"):
+            assert load_development_report(path)["embedding_model"] == "sentence-transformers/all-MiniLM-L6-v2"
+        assert path.read_bytes() == before
 
 
 # ---------------------------------------------------------------- Stage 21E additions

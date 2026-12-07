@@ -5,6 +5,7 @@ from unittest.mock import Mock, patch
 import numpy as np
 import pytest
 
+from app.core.config import get_settings
 from app.services.document_processing.text_chunker import TextChunk
 from app.services.embeddings.embedding_service import (
     EmbeddingEncodingError,
@@ -75,6 +76,53 @@ def test_cpu_is_selected_when_loading_model() -> None:
         EmbeddingService().generate_embeddings([make_chunk(0, "Alpha")])
 
     assert constructor.call_args.kwargs["device"] == "cpu"
+
+
+def test_default_model_is_loaded_at_the_pinned_revision(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("EMBEDDING_MODEL_NAME", raising=False)
+    monkeypatch.delenv("EMBEDDING_MODEL_REVISION", raising=False)
+    get_settings.cache_clear()
+    try:
+        with patch("app.services.embeddings.embedding_service.SentenceTransformer") as constructor:
+            constructor.return_value.encode.return_value = np.array([[1.0, 0.0]])
+            EmbeddingService().generate_embeddings([make_chunk(0, "Alpha")])
+    finally:
+        get_settings.cache_clear()
+
+    constructor.assert_called_once_with(
+        "sentence-transformers/all-MiniLM-L6-v2",
+        device="cpu",
+        revision="1110a243fdf4706b3f48f1d95db1a4f5529b4d41",
+    )
+
+
+def test_configured_model_and_revision_are_passed_to_the_constructor(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("EMBEDDING_MODEL_NAME", "example-org/other-model")
+    monkeypatch.setenv("EMBEDDING_MODEL_REVISION", "b" * 40)
+    get_settings.cache_clear()
+    try:
+        with patch("app.services.embeddings.embedding_service.SentenceTransformer") as constructor:
+            constructor.return_value.encode.return_value = np.array([[1.0, 0.0]])
+            EmbeddingService().generate_embeddings([make_chunk(0, "Alpha")])
+    finally:
+        get_settings.cache_clear()
+
+    constructor.assert_called_once_with("example-org/other-model", device="cpu", revision="b" * 40)
+
+
+def test_load_error_names_the_model_and_revision(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("EMBEDDING_MODEL_NAME", raising=False)
+    monkeypatch.delenv("EMBEDDING_MODEL_REVISION", raising=False)
+    get_settings.cache_clear()
+    try:
+        with patch(
+            "app.services.embeddings.embedding_service.SentenceTransformer",
+            side_effect=OSError("revision not found"),
+        ):
+            with pytest.raises(EmbeddingModelLoadError, match="at revision '1110a243fdf4706b3f48f1d95db1a4f5529b4d41'"):
+                EmbeddingService().generate_embeddings([make_chunk(0, "Alpha")])
+    finally:
+        get_settings.cache_clear()
 
 
 def test_batch_encoding_is_used_with_configured_batch_size() -> None:
@@ -212,3 +260,36 @@ def test_non_finite_vectors_are_rejected() -> None:
 
         with pytest.raises(EmbeddingEncodingError, match="non-finite"):
             EmbeddingService().generate_embeddings(chunks)
+
+
+def test_local_model_folder_is_loaded_without_a_revision(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    monkeypatch.setenv("EMBEDDING_MODEL_NAME", str(tmp_path))
+    monkeypatch.delenv("EMBEDDING_MODEL_REVISION", raising=False)
+    get_settings.cache_clear()
+    try:
+        with patch("app.services.embeddings.embedding_service.SentenceTransformer") as constructor:
+            constructor.return_value.encode.return_value = np.array([[1.0, 0.0]])
+            EmbeddingService().generate_embeddings([make_chunk(0, "Alpha")])
+    finally:
+        get_settings.cache_clear()
+
+    # Sentence Transformers ignores revisions for local folders, so none is passed.
+    constructor.assert_called_once_with(str(tmp_path), device="cpu", revision=None)
+
+
+def test_local_model_load_error_does_not_claim_a_revision(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    monkeypatch.setenv("EMBEDDING_MODEL_NAME", str(tmp_path))
+    monkeypatch.delenv("EMBEDDING_MODEL_REVISION", raising=False)
+    get_settings.cache_clear()
+    try:
+        with patch(
+            "app.services.embeddings.embedding_service.SentenceTransformer",
+            side_effect=OSError("no model files"),
+        ):
+            with pytest.raises(EmbeddingModelLoadError) as error:
+                EmbeddingService().generate_embeddings([make_chunk(0, "Alpha")])
+    finally:
+        get_settings.cache_clear()
+
+    assert "from its local folder" in str(error.value)
+    assert "revision" not in str(error.value)

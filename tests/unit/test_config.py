@@ -3,7 +3,12 @@
 import pytest
 from pydantic import ValidationError
 
-from app.core.config import Settings, get_settings
+from app.core.config import (
+    DEFAULT_EMBEDDING_MODEL_REVISION,
+    Settings,
+    get_settings,
+    is_local_model_path,
+)
 
 
 def clear_settings_cache() -> None:
@@ -22,6 +27,7 @@ def test_default_configuration(monkeypatch: pytest.MonkeyPatch) -> None:
         "OLLAMA_TIMEOUT_SECONDS",
         "GEMINI_MODEL_NAME",
         "EMBEDDING_MODEL_NAME",
+        "EMBEDDING_MODEL_REVISION",
         "QDRANT_COLLECTION_NAME",
         "QDRANT_LOCAL_STORAGE_PATH",
         "CHUNK_SIZE",
@@ -49,6 +55,7 @@ def test_default_configuration(monkeypatch: pytest.MonkeyPatch) -> None:
     assert settings.ollama_timeout_seconds == 120.0
     assert settings.gemini_model_name == "gemini-3.8-flash"
     assert settings.embedding_model_name == "sentence-transformers/all-MiniLM-L6-v2"
+    assert settings.embedding_model_revision == "1110a243fdf4706b3f48f1d95db1a4f5529b4d41"
     assert settings.qdrant_collection_name == "rag_documents"
     assert settings.qdrant_local_storage_path == "./data/qdrant"
     assert settings.chunk_size == 1000
@@ -248,3 +255,118 @@ def test_candidate_k_below_top_k_is_allowed_because_the_retriever_raises_it(clea
     settings = get_settings()
 
     assert (settings.retrieval_top_k, settings.hybrid_candidate_k) == (10, 3)
+
+
+# ---------------------------------------------------------------- embedding model revision
+
+VERIFIED_MINILM_REVISION = "1110a243fdf4706b3f48f1d95db1a4f5529b4d41"
+
+
+def test_embedding_model_revision_defaults_to_the_verified_commit(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("EMBEDDING_MODEL_REVISION", raising=False)
+
+    assert DEFAULT_EMBEDDING_MODEL_REVISION == VERIFIED_MINILM_REVISION
+    assert Settings(_env_file=None).embedding_model_revision == VERIFIED_MINILM_REVISION
+
+
+def test_embedding_model_revision_can_be_overridden(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("EMBEDDING_MODEL_NAME", "example-org/other-model")
+    monkeypatch.setenv("EMBEDDING_MODEL_REVISION", f"  {'0123456789abcdef' * 2}01234567  ")
+
+    settings = Settings(_env_file=None)
+
+    assert settings.embedding_model_name == "example-org/other-model"
+    assert settings.embedding_model_revision == "0123456789abcdef" * 2 + "01234567"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "",
+        "   ",
+        "main",
+        "v1.0",
+        VERIFIED_MINILM_REVISION[:7],  # short hashes are not accepted
+        VERIFIED_MINILM_REVISION + "0",
+        VERIFIED_MINILM_REVISION.upper(),
+        "g" * 40,
+    ],
+)
+def test_invalid_embedding_model_revision_is_rejected(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+    monkeypatch.setenv("EMBEDDING_MODEL_REVISION", value)
+
+    with pytest.raises(ValidationError, match="full 40-character lowercase hexadecimal commit hash"):
+        Settings(_env_file=None)
+
+
+def test_env_example_documents_the_pinned_embedding_revision() -> None:
+    from pathlib import Path
+
+    lines = (Path(__file__).resolve().parents[2] / ".env.example").read_text(encoding="utf-8").splitlines()
+
+    assert f"EMBEDDING_MODEL_REVISION={VERIFIED_MINILM_REVISION}" in lines
+
+
+# ---------------------------------------------------------------- changed embedding model
+
+
+@pytest.mark.parametrize("name", ["sentence-transformers/all-MiniLM-L6-v2", "all-MiniLM-L6-v2"])
+def test_default_model_keeps_its_pinned_revision(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    monkeypatch.setenv("EMBEDDING_MODEL_NAME", name)
+    monkeypatch.delenv("EMBEDDING_MODEL_REVISION", raising=False)
+
+    assert Settings(_env_file=None).embedding_model_revision == VERIFIED_MINILM_REVISION
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+def test_changed_model_without_its_own_revision_fails_at_startup(
+    monkeypatch: pytest.MonkeyPatch, explicit: bool
+) -> None:
+    monkeypatch.setenv("EMBEDDING_MODEL_NAME", "example-org/other-model")
+    if explicit:
+        monkeypatch.setenv("EMBEDDING_MODEL_REVISION", VERIFIED_MINILM_REVISION)
+    else:
+        monkeypatch.delenv("EMBEDDING_MODEL_REVISION", raising=False)
+
+    with pytest.raises(ValidationError) as error:
+        Settings(_env_file=None)
+
+    message = str(error.value)
+    assert "EMBEDDING_MODEL_NAME is 'example-org/other-model'" in message
+    assert "still the default commit of sentence-transformers/all-MiniLM-L6-v2" in message
+    assert "Set EMBEDDING_MODEL_REVISION to the full 40-character commit hash of 'example-org/other-model'" in message
+
+
+def test_changed_model_with_its_own_revision_is_accepted(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("EMBEDDING_MODEL_NAME", "example-org/other-model")
+    monkeypatch.setenv("EMBEDDING_MODEL_REVISION", "d" * 40)
+
+    settings = Settings(_env_file=None)
+
+    assert (settings.embedding_model_name, settings.embedding_model_revision) == ("example-org/other-model", "d" * 40)
+
+
+def test_local_model_folder_needs_no_revision_of_its_own(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    monkeypatch.setenv("EMBEDDING_MODEL_NAME", str(tmp_path))
+    monkeypatch.delenv("EMBEDDING_MODEL_REVISION", raising=False)
+
+    assert is_local_model_path(str(tmp_path))
+    assert Settings(_env_file=None).embedding_model_name == str(tmp_path)
+
+
+def test_local_model_folder_does_not_weaken_revision_format_checks(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    monkeypatch.setenv("EMBEDDING_MODEL_NAME", str(tmp_path))
+    monkeypatch.setenv("EMBEDDING_MODEL_REVISION", "main")
+
+    with pytest.raises(ValidationError, match="full 40-character lowercase hexadecimal commit hash"):
+        Settings(_env_file=None)
+
+
+def test_only_existing_directories_count_as_local_models(tmp_path) -> None:
+    file_path = tmp_path / "model.bin"
+    file_path.write_bytes(b"")
+
+    assert is_local_model_path(str(tmp_path)) is True
+    assert is_local_model_path(str(file_path)) is False
+    assert is_local_model_path(str(tmp_path / "missing")) is False
+    assert is_local_model_path("sentence-transformers/all-MiniLM-L6-v2") is False

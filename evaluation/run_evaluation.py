@@ -171,6 +171,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     if report["baseline_check"]:
         check = report["baseline_check"]
         print(f"Baseline reproduced: {check['reproduced']} ({len(check['differences'])} differences)")
+        for note in check.get("notes", []):
+            print(f"  Note: {note}")
     summary = report["deterministic"]["answers"]["summary"]
     if summary:
         print(f"Answers (deterministic proxy checks): pass_rate={summary['pass_rate']}")

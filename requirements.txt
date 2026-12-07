@@ -1,7 +1,9 @@
 # Runtime dependencies, pinned. These exact versions install cleanly, with a
 # clean `pip check`, on Python 3.12.7 (recommended) and Python 3.10.12; see
 # "Validated environments" in README.md for what was tested on each.
-# Only packages the application imports directly are listed; their own
+# Only direct runtime dependencies are listed: packages the application imports,
+# plus torch (pinned to the CPU-only build), uvicorn (the server) and
+# python-multipart (needed by FastAPI for file uploads). Their own
 # dependencies are resolved by pip.
 #
 # PyTorch is CPU-only. The extra index below provides the "+cpu" wheel, so the

@@ -86,6 +86,9 @@ def test_level_one_retrieval_evaluation_uses_the_real_stack(store_dir, model, no
 
     assert model.calls > 0  # the embedding service really ran
     assert len(run.cases) == 22
+    settings = get_settings()
+    assert report["configuration"]["embedding_model"] == settings.embedding_model_name
+    assert report["configuration"]["embedding_model_revision"] == settings.embedding_model_revision
     assert [document.document_id for document in run.documents] == [
         "eval-travel_policy",
         "eval-gateway_guide",
@@ -389,6 +392,15 @@ def test_cli_both_mode_with_baseline_writes_comparison_and_leaves_baseline_uncha
     # Same configured model name, but the fake embeddings give different ranks: listed, not hidden.
     assert report["baseline_check"]["reproduced"] is False
     assert report["baseline_check"]["differences"]
+    # The Stage 20 baseline (format 1.0) predates the revision field: noted, never assumed equal.
+    assert report["report_format_version"] == "1.1"
+    assert json.loads(baseline_bytes)["report_format_version"] == "1.0"
+    assert report["configuration"]["embedding_model_revision"] == get_settings().embedding_model_revision
+    assert report["baseline_check"]["notes"] == [
+        "the baseline report does not record an embedding model revision, so the revisions were not compared"
+    ]
+    assert "Note: the baseline report does not record an embedding model revision" in stdout
+    assert "- Note: the baseline report does not record an embedding model revision" in markdown
     for heading in (
         "### Retrieval comparison: semantic vs hybrid",
         "#### Acceptance criteria (fixed before the run)",
@@ -489,3 +501,17 @@ def test_cli_development_report_requires_both_modes(tmp_path, capsys) -> None:
     assert exit_code == 2
     assert "needs --retrieval-mode both" in capsys.readouterr().err
     assert not (tmp_path / "out").exists()
+
+
+def test_local_model_folder_reports_no_revision(store_dir, no_llm, tmp_path, monkeypatch) -> None:
+    local_model = tmp_path / "local-model"
+    local_model.mkdir()
+    monkeypatch.setenv("EMBEDDING_MODEL_NAME", str(local_model))
+    get_settings.cache_clear()
+
+    report = build_report(evaluate(store_dir, k_values=(1,)))
+
+    # No revision applies to a local folder, so none is claimed.
+    assert report["configuration"]["embedding_model"] == str(local_model)
+    assert report["configuration"]["embedding_model_revision"] is None
+    assert report["report_format_version"] == "1.1"

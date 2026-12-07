@@ -332,6 +332,8 @@ def load_baseline(path: Path = DEFAULT_BASELINE_PATH) -> dict[str, Any]:
             "dataset_version": report["dataset"]["version"],
             "dataset_sha256": report["dataset"]["sha256"],
             "embedding_model": report["configuration"]["embedding_model"],
+            # Absent from reports written before the revision was pinned.
+            "embedding_model_revision": report["configuration"].get("embedding_model_revision"),
             "chunk_size": report["configuration"]["chunk_size"],
             "chunk_overlap": report["configuration"]["chunk_overlap"],
             "retrieval_mode": report["configuration"].get("retrieval_mode", "semantic"),
@@ -356,13 +358,27 @@ def compare_with_baseline(
     embedding_model: str,
     chunk_size: int,
     chunk_overlap: int,
+    embedding_model_revision: str | None = None,
 ) -> dict[str, Any]:
-    """Check that ``results`` (semantic) reproduce the baseline's ranks and overall metrics."""
+    """Check that ``results`` (semantic) reproduce the baseline's ranks and overall metrics.
+
+    Embedding model revisions are compared only when both runs recorded one.
+    Reports written before the revision was pinned do not record it; the check
+    then says so in ``notes`` instead of treating the revisions as equal.
+    """
 
     differences: list[str] = []
+    notes: list[str] = []
+    baseline_revision = baseline.get("embedding_model_revision")
+    revision_differs = (
+        baseline_revision is not None
+        and embedding_model_revision is not None
+        and baseline_revision != embedding_model_revision
+    )
     comparable = (
         baseline["dataset_sha256"] == dataset_sha256
         and baseline["embedding_model"] == embedding_model
+        and not revision_differs
         and baseline["chunk_size"] == chunk_size
         and baseline["chunk_overlap"] == chunk_overlap
     )
@@ -370,6 +386,15 @@ def compare_with_baseline(
         differences.append("dataset file differs from the baseline's")
     if baseline["embedding_model"] != embedding_model:
         differences.append(f"embedding model differs: {baseline['embedding_model']} vs {embedding_model}")
+    if revision_differs:
+        differences.append(
+            f"embedding model revision differs: {baseline_revision} vs {embedding_model_revision}"
+        )
+    elif baseline_revision is None or embedding_model_revision is None:
+        missing = "the baseline report" if baseline_revision is None else "this run"
+        notes.append(
+            f"{missing} does not record an embedding model revision, so the revisions were not compared"
+        )
     if (baseline["chunk_size"], baseline["chunk_overlap"]) != (chunk_size, chunk_overlap):
         differences.append("chunk settings differ from the baseline's")
 
@@ -396,6 +421,7 @@ def compare_with_baseline(
         "comparable": comparable,
         "reproduced": comparable and not differences,
         "differences": differences,
+        "notes": notes,
     }
 
 

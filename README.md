@@ -1,25 +1,25 @@
 # RAG Document Q&A System
 
-Ask questions about your own PDF documents and get answers that come only from the document, together with the exact passages they were based on. The system runs locally on a CPU-only machine: a local LLM (Ollama) writes the answers, and the documents never need to leave the computer.
+Ask questions about your own PDF documents and get answers generated from passages retrieved from that document, returned together with those passages. The system runs locally on a CPU-only machine: a local LLM (Ollama) writes the answers, and the documents never need to leave the computer.
 
 Plain vector search often misses exact identifiers such as error codes, version numbers, IP addresses and ticket IDs, and LLMs tend to answer confidently even when the document doesn't contain the answer. This project addresses both problems:
 - **Hybrid retrieval:** semantic search is combined with BM25 keyword search.
-- **Grounded prompt:** the model may answer only from the retrieved excerpts, or say that the information isn't there.
+- **Grounded prompt:** the prompt instructs the model to answer only from the retrieved excerpts, or to say that the information isn't there. This is an instruction to the model, not a check the application enforces.
 - **Measurement:** each design choice was measured on evaluation datasets, including a held-out set written after the choices were made.
 
 **Main capabilities**
 
 - **PDF ingestion:** upload a PDF through a REST API. Its text is extracted page by page, split into chunks, embedded on the CPU and stored in a local Qdrant vector database.
 - **Hybrid retrieval (default):** semantic vector search and BM25 keyword search are merged with Reciprocal Rank Fusion (RRF). Semantic-only mode remains available.
-- **Grounded answers:** the LLM answers only from the retrieved excerpts and treats document text as untrusted, so instructions inside a document are ignored. Each response returns its sources, which are the retrieved chunks themselves, never text written by the LLM.
-- **Abstention:** if the excerpts don't contain the answer, the model says so instead of guessing.
+- **Grounded answers:** the prompt instructs the LLM to answer only from the retrieved excerpts, to treat document text as untrusted, and to ignore any instructions found inside a document. These are instructions to the model, not guarantees: a model can still fail to follow them. Each response returns its sources, which are the retrieved chunks themselves, never text written by the LLM.
+- **Abstention:** if the excerpts don't contain the answer, the model is instructed to say so instead of guessing.
 - **Pluggable LLM providers:** local Ollama (the default) or Google Gemini, behind one interface.
 - **Evaluation framework:** reproducible measurement of retrieval quality (Precision@K, Recall@K, MRR, hit rate) on synthetic datasets with page-level evidence, with archived reports pinned by SHA-256.
 - **Reliability details:**
   - clear HTTP status codes, including 504 when Ollama is too slow and 503 when a provider is unreachable;
   - a configurable LLM timeout for slow CPU inference;
   - checks that a document is fully stored before it can be searched;
-  - 900 automated tests.
+  - 935 automated tests.
 
 ## Key results
 
@@ -29,7 +29,7 @@ Plain vector search often misses exact identifiers such as error codes, version 
 | Exact-identifier questions in the held-out set (17 questions: codes, versions, IP addresses, endpoints) | MRR@1 **0.824 → 1.0** |
 | Hybrid vs semantic retrieval, **development set** (18 answerable questions) | The only question semantic search missed (evidence outside the top 5) moved to rank 3; nothing else changed, 0 regressed |
 | **Live end-to-end test** (real PDF, local `llama3.2` on a CPU-only laptop) | 9 of 9 requests returned HTTP 200 with correct, grounded answers, including a correct refusal for an unanswerable question; 22–38 s per answer |
-| **Automated tests** (unit and integration; no network, real models or LLM needed) | 900 tests, all passing on Python 3.10.12 |
+| **Automated tests** (unit and integration; no network, real models or LLM needed) | 935 tests, all passing on Python 3.10.12 |
 
 The evaluation datasets are small and synthetic, so treat these figures as evidence of direction, not precise effect sizes. Answer quality hasn't yet been evaluated systematically with a real LLM; see [Evaluation status](#evaluation-status).
 
@@ -95,7 +95,7 @@ flowchart TD
 - **Effect on the decision:** hybrid became the default only after it held up on this set.
 
 **Other decisions**
-- **Sources come from retrieval, not the LLM.** The model can't invent a citation, because the returned sources are always the chunks it was given.
+- **Sources come from retrieval, not the LLM.** The structured `sources` in each response are always the retrieved chunks the model was given, so the model cannot add or alter them. The generated answer text is a separate matter: it can still contain unsupported or invented claims, so `sources` show what the answer was based on, not that the answer is correct.
 - **504 and 503 are separate.** A slow local model (504, try again or raise `OLLAMA_TIMEOUT_SECONDS`) is a different problem from an unreachable one (503, start the server). The Ollama timeout is configurable because CPU-only inference regularly takes over 30 s.
 - **Evidence is identified by quote and page, not by chunk index,** so the evaluation datasets stay valid when chunking settings change.
 
@@ -105,11 +105,11 @@ Versions are the pins in `requirements.txt` and `requirements-dev.txt`.
 
 | Area | Technology | Version |
 | --- | --- | --- |
-| Language | Python | 3.12.7 (recommended): fresh install, app import, real embedding inference, original 881-test suite. 3.10.12 (development): fresh install, original 881 tests and current 900-test suite, live tests |
+| Language | Python | 3.12.7 (recommended): fresh install, app import, real embedding inference, original 881-test suite. 3.10.12 (development): fresh install, the 881-, 900- and current 935-test suites, live tests |
 | API | FastAPI, Starlette, Uvicorn, python-multipart | 0.162.5, 1.7.0, 0.54.0, 0.0.32 |
 | Settings and validation | Pydantic, pydantic-settings | 2.14.4, 2.15.0 |
 | PDF extraction | PyMuPDF | 1.28.2 |
-| Embeddings | sentence-transformers with `all-MiniLM-L6-v2` (384 dimensions); PyTorch (CPU-only); NumPy | 6.3.0; 2.14.1+cpu; 2.2.6 |
+| Embeddings | sentence-transformers with `all-MiniLM-L6-v2` (384 dimensions), pinned to Hugging Face commit `1110a243fdf4706b3f48f1d95db1a4f5529b4d41`; PyTorch (CPU-only); NumPy | 6.3.0; 2.14.1+cpu; 2.2.6 |
 | Vector database | Qdrant in local mode, through qdrant-client | 1.20.0 |
 | Keyword search and fusion | BM25 and RRF, implemented in this project | none (no extra dependency) |
 | LLM providers | Ollama with `llama3.2` (used for the live tests); Gemini REST API (optional), both called through httpx | Ollama 0.40.21; httpx 0.29.0 |
@@ -198,7 +198,7 @@ rag-document-qa/
 - **Core:** environment-backed settings (`app/core/config.py`), validated on load.
 - **Schemas:** validated API inputs and outputs.
 - **Document processing:** extracts text from PDFs one page at a time with PyMuPDF and converts extracted pages into character-based text chunks. Chunk size and overlap come from application settings, page boundaries are preserved, and blank pages are skipped.
-- **Embeddings:** generates normalized CPU embeddings for text chunks and queries using the configured Sentence Transformers model. The model loads lazily on first use and is cached for reuse. Tests never download or load a model.
+- **Embeddings:** generates normalized CPU embeddings for text chunks and queries using the configured Sentence Transformers model, loaded at its pinned revision (`EMBEDDING_MODEL_REVISION`). The model loads lazily on first use and is cached for reuse. Tests never download or load a model.
 - **Vector store:** stores embedded chunks in a local persistent Qdrant database with cosine distance, plus a completion record per document. The application shares one store behind a lock (`VectorStoreProvider`), and deletes chunks by document ID when needed.
 - **Retrieval** (`app/services/retrieval/`):
   - **Semantic retrieval** (`semantic_retriever.py`): embeds the query and returns the top-k most similar chunks of one document from Qdrant, with their cosine `similarity_score`.
@@ -219,7 +219,7 @@ rag-document-qa/
 - **CPU-only PyTorch.** `requirements.txt` pins `torch==2.14.1+cpu` and adds the PyTorch CPU wheel index (`--extra-index-url https://download.pytorch.org/whl/cpu`), so no GPU, CUDA or CUDA download is needed. Installation needs network access to PyPI and `download.pytorch.org`.
 - **No GPU needed.** Everything runs on the CPU. On the tested CPU-only laptop, each answer from `llama3.2` took about 22–38 s; upload and search take far less.
 - **First-time downloads:**
-  - the embedding model (about 90 MB) is downloaded automatically from Hugging Face on first use (see [Running](#running));
+  - the embedding model (about 90 MB) is downloaded automatically from Hugging Face on first use, at the pinned revision (see [Running](#running));
   - the Ollama model is never downloaded by the application, so pull it yourself.
 - **For the ask endpoint only:** a running [Ollama](https://ollama.com) server with the configured model pulled (`ollama pull llama3.2`), or a Gemini API key. Upload, search, the tests and the retrieval evaluation need no LLM.
 
@@ -244,21 +244,22 @@ Direct dependencies are pinned. Their own dependencies are resolved by pip, so t
 
 ### Validated environments
 
-**Test history:** the original 881-test suite passed on both Python 3.10.12 and Python 3.12.7. The suite later grew to 900 tests, adding 19 tests for the Ollama timeout and temperature settings. The 900-test suite passed on Python 3.10.12 and has **not** been run on Python 3.12.7.
+**Test history:** the original 881-test suite passed on both Python 3.10.12 and Python 3.12.7. The suite later grew to 900 tests, adding 19 tests for the Ollama timeout and temperature settings, and then to 935 tests, adding 35 tests for the pinned embedding model revision, its configuration checks and report format 1.1. The 900- and 935-test suites passed on Python 3.10.12 and have **not** been run on Python 3.12.7.
 
 **Python 3.12.7** (recommended), in a new virtual environment created with the commands above:
 
 - **Fresh installation:** `requirements.txt` and `requirements-dev.txt` installed cleanly and `pip check` reported no broken requirements.
 - **Application import:** `app.main` imported, all routes were registered, and the generated OpenAPI schema was identical to the one produced on Python 3.10.12.
-- **Tests:** the original 881-test suite passed. The current 900-test suite has not been run on 3.12.7.
+- **Tests:** the original 881-test suite passed. The later 900-test and current 935-test suites have not been run on 3.12.7.
 - **Real inference:** the real `sentence-transformers/all-MiniLM-L6-v2` model, loaded offline from the local cache, produced finite, normalized 384-dimension embeddings, both directly and through the project's `EmbeddingService`.
 - **Same output as Python 3.10.12:** those embeddings were identical to the ones the Python 3.10.12 environment produced for the same sentences.
 
 **Python 3.10.12**, the project's development environment:
 
 - **Fresh installation:** the same commands also installed cleanly in a new virtual environment, with a clean `pip check` and a successful `app.main` import.
-- **Tests:** the original 881-test suite passed, and the current 900-test suite passes.
+- **Tests:** the original 881-test suite passed, as did the 900-test suite, and the current 935-test suite passes.
 - **Live runs:** the retrieval evaluation runs and the [live end-to-end validation](#live-end-to-end-validation) were run here.
+- **Pinned embedding revision:** with the model loaded offline at the pinned revision `1110a243fdf4706b3f48f1d95db1a4f5529b4d41`, the development and held-out comparisons reproduced the archived reports in `evaluation/baselines/` exactly, apart from the newly recorded revision and fields added to the report format since.
 
 ## Configuration
 
@@ -276,12 +277,20 @@ The real `.env` file is ignored by Git and must not be committed. Configure secr
 | `OLLAMA_BASE_URL`, `OLLAMA_MODEL_NAME` | Must point to a running Ollama server with that model for the ask endpoint when `DEFAULT_LLM_PROVIDER=ollama` (the default) |
 | `OLLAMA_TIMEOUT_SECONDS` | Optional. Seconds to wait for one Ollama answer (default 120, at most 3600). CPU-only inference of a full answer prompt can take well over 30 seconds |
 | `RETRIEVAL_MODE` | Optional. `hybrid` (default) or `semantic` |
+| `EMBEDDING_MODEL_REVISION` | Full 40-character Hugging Face commit hash of `EMBEDDING_MODEL_NAME`. Optional with the default model (default `1110a243fdf4706b3f48f1d95db1a4f5529b4d41`, the verified commit of `all-MiniLM-L6-v2`). **Required** when `EMBEDDING_MODEL_NAME` is changed to another Hugging Face model: the default commit belongs to `all-MiniLM-L6-v2` only, so startup fails if it is left in place. Not used for a local model folder. Branch or tag names such as `main`, short hashes and empty values are always rejected at startup. See [Embedding model](#embedding-model) |
 | Everything else | Optional, with the defaults shown in `.env.example` |
 
 - **Qdrant storage:** `QDRANT_LOCAL_STORAGE_PATH` (default `./data/qdrant`) is created on first use and is listed in `.gitignore`. A local Qdrant folder can be opened by only one process at a time.
 - **Retrieval mode:** retrieval is **hybrid by default**: semantic search plus BM25 keyword search, merged with RRF. To use vector search only, set `RETRIEVAL_MODE=semantic` in `.env` or the environment. Both modes are supported.
 
-Configuration names use the fields shown in `.env.example`, including `APP_NAME`, `APP_ENVIRONMENT`, `API_PREFIX`, `DEFAULT_LLM_PROVIDER`, `OLLAMA_BASE_URL`, `OLLAMA_MODEL_NAME`, `OLLAMA_TIMEOUT_SECONDS`, `GEMINI_MODEL_NAME`, `EMBEDDING_MODEL_NAME`, `QDRANT_COLLECTION_NAME`, `QDRANT_LOCAL_STORAGE_PATH`, `CHUNK_SIZE`, `CHUNK_OVERLAP`, `RETRIEVAL_TOP_K`, `MAX_RETRIEVAL_TOP_K`, `RETRIEVAL_MODE`, `HYBRID_CANDIDATE_K`, `RRF_K`, `MAX_QUERY_LENGTH`, and `MAX_UPLOAD_SIZE_BYTES`.
+Configuration names use the fields shown in `.env.example`, including `APP_NAME`, `APP_ENVIRONMENT`, `API_PREFIX`, `DEFAULT_LLM_PROVIDER`, `OLLAMA_BASE_URL`, `OLLAMA_MODEL_NAME`, `OLLAMA_TIMEOUT_SECONDS`, `GEMINI_MODEL_NAME`, `EMBEDDING_MODEL_NAME`, `EMBEDDING_MODEL_REVISION`, `QDRANT_COLLECTION_NAME`, `QDRANT_LOCAL_STORAGE_PATH`, `CHUNK_SIZE`, `CHUNK_OVERLAP`, `RETRIEVAL_TOP_K`, `MAX_RETRIEVAL_TOP_K`, `RETRIEVAL_MODE`, `HYBRID_CANDIDATE_K`, `RRF_K`, `MAX_QUERY_LENGTH`, and `MAX_UPLOAD_SIZE_BYTES`.
+
+### Embedding model
+
+- **Pinned revision:** a Hugging Face model ID is always loaded at `EMBEDDING_MODEL_REVISION`, a full commit hash, never from the repository's default branch, so a change published upstream can't silently change the embeddings. The default commit was verified against the local Hugging Face cache and reproduces the archived evaluation reports. If a well-formed revision doesn't exist in the model's repository, loading fails (503 "Embedding model is currently unavailable") instead of falling back to another version.
+- **Local model folders:** if `EMBEDDING_MODEL_NAME` is an existing directory, Sentence Transformers loads the files in it as they are and ignores revisions. The pin therefore applies only to Hugging Face model IDs. For a local folder no revision is passed, `EMBEDDING_MODEL_REVISION` is not used, and evaluation reports record `embedding_model_revision` as `null`; reproducibility then depends on keeping that folder unchanged.
+- **Changing the model or revision:** set `EMBEDDING_MODEL_NAME` and `EMBEDDING_MODEL_REVISION` together. If another Hugging Face model is configured while `EMBEDDING_MODEL_REVISION` is still the default `all-MiniLM-L6-v2` commit, whether left unset or set explicitly, the application refuses to start and names the setting to change. Either change requires re-ingesting every document into a fresh collection, for example by setting a new `QDRANT_COLLECTION_NAME` or `QDRANT_LOCAL_STORAGE_PATH` and uploading the PDFs again. Vectors from different models, or different revisions of one model, aren't comparable: a different dimension makes uploads fail with 500 and searches fail with 503 "Vector store is currently unavailable", and a model with the same dimension returns meaningless rankings without any error. The application doesn't record which model produced stored vectors, so it can't detect this.
+- **Token limit and truncation:** `all-MiniLM-L6-v2` embeds at most 256 tokens, including its 2 special tokens, so at most 254 tokens of text; it silently ignores the rest of a longer text. `CHUNK_SIZE` counts characters, not tokens, so the end of some 1,000-character chunks never reaches the embedding: 3 of the 60 chunks in the two evaluation datasets were over the limit, losing their last 13–78 characters (measured with the model's tokenizer at the pinned revision, as the characters after the last token kept by truncation to 256 tokens). Text dense with numbers, codes or identifiers uses more tokens per character and is more likely to be cut. In hybrid mode BM25 still scores the full chunk text, and the default 200-character overlap (`CHUNK_OVERLAP`) repeats a chunk's end at the start of the next chunk on the same page, but neither guarantees that truncated text is found. The system doesn't detect or warn about truncation.
 
 ### Retrieval mode
 
@@ -294,7 +303,7 @@ Hybrid became the default after the development and held-out comparisons describ
 
 How hybrid mode behaves:
 
-- **Candidates and fusion:** it takes up to `HYBRID_CANDIDATE_K` (default 20, never fewer than the request's `top_k`) candidates from each ranking, fuses them using the constant `RRF_K` (default 60), and returns the top `top_k`. Ties keep the semantic order.
+- **Candidates and fusion:** it takes `max(top_k, HYBRID_CANDIDATE_K)` semantic candidates and at most `HYBRID_CANDIDATE_K` (default 20) BM25 keyword candidates, fuses the two rankings using the constant `RRF_K` (default 60), and returns the top `top_k`. Ties keep the semantic order. The keyword list never grows with `top_k`; see [Limitations](#limitations).
 - **Ordering and scores:** results are ordered by the fused ranking. `similarity_score` remains the chunk's cosine similarity to the query, so in hybrid mode results are not necessarily sorted by that score.
 - **Same rules as semantic mode:** the completion record is checked first (404 for unknown or incomplete documents), the query is embedded once without holding the vector store lock, and only chunks of the requested document are used.
 - **Locking:** the semantic search and the read of the document's chunks run under the store lock. Keyword scoring and fusion run after it is released.
@@ -335,7 +344,7 @@ uvicorn app.main:app --host 127.0.0.1 --port 8000
   - OpenAPI schema: <http://127.0.0.1:8000/openapi.json>
 - **Endpoints:** under `/api/v1/documents` (see below).
 
-**First run:** the embedding model (`EMBEDDING_MODEL_NAME`, default `sentence-transformers/all-MiniLM-L6-v2`, about 90 MB) is not loaded at startup.
+**First run:** the embedding model (`EMBEDDING_MODEL_NAME`, default `sentence-transformers/all-MiniLM-L6-v2`, about 90 MB, at revision `EMBEDDING_MODEL_REVISION`) is not loaded at startup.
 
 - **Download:** it is downloaded from Hugging Face the first time a PDF is uploaded or a query is embedded. That first request needs network access and is slower.
 - **Cache:** the model is cached under `~/.cache/huggingface` and reused afterwards. To forbid any further download, set `HF_HUB_OFFLINE=1`.
@@ -615,7 +624,7 @@ python -m evaluation.generate_pdfs --force   # rewrite PDFs after editing source
 python -m evaluation.generate_pdfs --dataset-version 1.1.0 --check   # the held-out PDFs
 ```
 
-Generation uses PyMuPDF with fixed metadata and reproducible saving, so the same source text always produces byte-identical files. Existing PDFs are never overwritten without `--force`.
+Generation uses PyMuPDF with fixed metadata and reproducible saving, so with the pinned PyMuPDF version the same source text produces byte-identical files. Existing PDFs are never overwritten without `--force`.
 
 ### Running the evaluation
 
@@ -646,7 +655,7 @@ python -m evaluation.run_evaluation --retrieval-mode both \
     --development-report evaluation/baselines/stage21d_dev_semantic_vs_hybrid.json
 ```
 
-**Model setup (needed for real runs, not for tests):** the evaluation uses the real embedding model set by `EMBEDDING_MODEL_NAME` (default `sentence-transformers/all-MiniLM-L6-v2`). Sentence Transformers downloads it from Hugging Face on first use and caches it, so the first run needs network access or a pre-populated model cache. `--generate-answers` and `--llm-judge` use the existing provider settings: a running Ollama server with `OLLAMA_MODEL_NAME` pulled, or `GEMINI_API_KEY` for Gemini. The unit and integration tests need none of this. They use fake embedding and LLM models and block network access.
+**Model setup (needed for real runs, not for tests):** the evaluation uses the real embedding model set by `EMBEDDING_MODEL_NAME` (default `sentence-transformers/all-MiniLM-L6-v2`) at `EMBEDDING_MODEL_REVISION`. Sentence Transformers downloads it from Hugging Face on first use and caches it, so the first run needs network access or a pre-populated model cache. `--generate-answers` and `--llm-judge` use the existing provider settings: a running Ollama server with `OLLAMA_MODEL_NAME` pulled, or `GEMINI_API_KEY` for Gemini. The unit and integration tests need none of this. They use fake embedding and LLM models and block network access.
 
 **Isolation:** documents are stored in a new temporary local Qdrant directory, with collection `rag_evaluation_chunks` and fixed document IDs such as `eval-travel_policy`. The run refuses to start if that directory overlaps `QDRANT_LOCAL_STORAGE_PATH`. The directory and its client are deleted when the run ends, including after a failure, so production data is never touched and repeated runs never accumulate vectors.
 
@@ -667,7 +676,7 @@ With `both`, the documents are ingested once, and for each question the completi
 
 `both` cannot be combined with `--generate-answers`, since answers are generated from a single retrieval.
 
-**Semantic baseline:** `evaluation/baselines/stage20_semantic_minilm.json` is the unmodified `report.json` of the first real evaluation run (semantic retrieval, `all-MiniLM-L6-v2`, chunk size 1000, overlap 200). `--baseline PATH` reads a saved report (never writes it) and checks whether this run's semantic results reproduce it: per-K metrics and per-question first relevant ranks. If the dataset, model or chunk settings differ, the check is marked not comparable.
+**Semantic baseline:** `evaluation/baselines/stage20_semantic_minilm.json` is the unmodified `report.json` of the first real evaluation run (semantic retrieval, `all-MiniLM-L6-v2`, chunk size 1000, overlap 200). `--baseline PATH` reads a saved report (never writes it) and checks whether this run's semantic results reproduce it: per-K metrics and per-question first relevant ranks. If the dataset, model, model revision or chunk settings differ, the check is marked not comparable. The archived reports predate the revision field, so a check against one adds a note that the revisions were not compared rather than treating them as equal.
 
 **Development versus held-out:** `evaluation/baselines/stage21d_dev_semantic_vs_hybrid.json` is the unmodified `report.json` of the development-set comparison (a `both` run on v1.0.0). `--development-report PATH` (requires `--retrieval-mode both`) reads it, never writes it, and adds a section that puts its per-K figures, rank changes and acceptance results next to this run's. Both sets are labelled, and the report flags whether the datasets and hybrid settings are the same. `evaluation/baselines/stage21e_heldout_semantic_vs_hybrid.json` is the unmodified `report.json` of the resulting held-out comparison (v1.1.0), archived because `evaluation/reports/` is not version-controlled. Tests pin the SHA-256 of all three archived reports. Two-mode reports also list per-category metrics (including `identifier`) and every case where semantic beats hybrid, by first relevant rank or by recall at any K.
 
@@ -699,7 +708,7 @@ A retrieved chunk is **relevant** if it fully contains at least one of the quest
 
 Each run writes a new directory, `evaluation/reports/run-<UTC timestamp>/`, containing:
 
-- **`report.json`:** dataset version and SHA-256, PDF hashes, page and chunk counts, configuration (K values, chunk settings, embedding model, provider and model names used), overall and per-question retrieval metrics with the ranked chunk references, answer checks, LLM judge results, and failed or weak cases.
+- **`report.json`:** report format version (`1.1`; the archived reports in `evaluation/baselines/` are `1.0`, which lacks the embedding model revision), dataset version and SHA-256, PDF hashes, page and chunk counts, configuration (K values, chunk settings, embedding model name and revision, the revision being `null` for a local model folder, provider and model names used), overall and per-question retrieval metrics with the ranked chunk references, answer checks, LLM judge results, and failed or weak cases.
 - **`report.md`:** the same results in readable tables.
 
 Deterministic results and LLM judge scores are in separate sections, and the judge section always carries a disclaimer. Earlier runs, the dataset and the PDFs are never overwritten. Reports contain no API keys, settings dumps, vectors or provider error messages. Use `--output-dir` to write elsewhere; directories inside `evaluation/datasets/` are refused. `evaluation/reports/` is listed in `.gitignore`.
@@ -711,6 +720,46 @@ Deterministic results and LLM judge scores are in separate sections, and the jud
 - **LLM judge scores are not ground truth.** They are subjective, vary with the judge model, prompt and sampling, can favour answers from the same model family, and judge only against the retrieved excerpts. Malformed judge replies are recorded as `invalid` instead of being guessed at. Injected text in documents or answers could still try to sway the judge.
 - **The datasets are small and synthetic.** The development set has 22 questions over 4 PDFs, and the held-out set 51 questions over 5 PDFs, all clean and text-only. Results are indicative and won't reflect scanned documents, tables or long documents.
 - **Answer quality is not yet measured.** Only retrieval has been evaluated with real models; see [Evaluation status](#evaluation-status).
-- **Hybrid candidate depth.** BM25 scores every chunk of the document, but only the top `HYBRID_CANDIDATE_K` keyword results are fused. The semantic list is `max(K, HYBRID_CANDIDATE_K)` deep. When a requested depth exceeds `HYBRID_CANDIDATE_K`, the semantic list grows but the keyword list does not, so the tail of a deep hybrid list leans on semantic order. With the defaults (20) and these documents (at most 9 chunks each) this does not arise.
+- **Hybrid candidate depth.** BM25 scores every chunk of the document, but only the top `HYBRID_CANDIDATE_K` keyword results are fused. The semantic list is `max(K, HYBRID_CANDIDATE_K)` deep, where K is the requested `top_k` or evaluation depth. When a requested depth exceeds `HYBRID_CANDIDATE_K`, the semantic list grows but the keyword list does not, so the tail of a deep hybrid list leans on semantic order. With the defaults (20) and these documents (at most 9 chunks each) this does not arise.
 - **Development and held-out sets.** v1.0.0's 22 questions motivated hybrid retrieval, so only v1.1.0 tests generalisation. v1.1.0 is still small and synthetic, written by the same author as v1.0.0, with clean text-only PDFs.
-- **Real runs depend on local models.** Retrieval scores depend on the embedding model. Answers from local or remote LLMs may vary between runs even though the retrieval metrics are deterministic.
+- **Embedding truncation.** Chunks longer than the embedding model's 256-token limit are embedded only up to that limit; see [Embedding model](#embedding-model).
+- **Real runs depend on local models.** Retrieval scores depend on the embedding model and its revision. Answers from local or remote LLMs may vary between runs even though the retrieval metrics are deterministic.
+
+## Licence and acknowledgements
+
+### This project's source code
+
+This repository has no accompanying open-source licence, and no LICENSE file. It grants no permission to reuse, redistribute or modify its source code. The third-party licences below apply to those components only. They don't license this repository's own code, and this project doesn't license its own code under any of them.
+
+### Models
+
+None of these models is included in this repository.
+
+| Model | Role | Licence |
+| --- | --- | --- |
+| [`sentence-transformers/all-MiniLM-L6-v2`](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2) by the Sentence Transformers project, fine-tuned from `nreimers/MiniLM-L6-H384-uncased` | Embeddings; downloaded from Hugging Face at runtime | Apache-2.0, per the model card at the pinned revision |
+| Llama 3.2 by Meta (`llama3.2` through Ollama) | Optional default answer model. The user pulls it with Ollama; this project neither downloads nor distributes it | Llama 3.2 Community License Agreement and its Acceptable Use Policy, as shipped with the Ollama model |
+| Google Gemini (optional) | Optional answer model, called as a remote API | Use is subject to Google's terms for the Gemini API; see the note under [Main Components](#main-components) |
+
+### Software
+
+Licences are as declared in each package's installed metadata. Some packages also bundle third-party components under other licences, listed in their metadata.
+
+| Component | Used for | Licence |
+| --- | --- | --- |
+| [PyMuPDF](https://pymupdf.readthedocs.io/) | PDF text extraction and evaluation PDF generation | Dual-licensed: GNU AGPL-3.0, or a commercial licence from Artifex (see below) |
+| [Qdrant](https://qdrant.tech/) client (`qdrant-client`), including its local mode | Vector storage and search | Apache-2.0 |
+| [Sentence Transformers](https://www.sbert.net/) | Loading and running the embedding model | Apache-2.0 |
+| [Hugging Face Transformers](https://github.com/huggingface/transformers) | Model backend used by Sentence Transformers | Apache-2.0 |
+| [PyTorch](https://pytorch.org/) (CPU build) | Model inference | Declared in its metadata as `Apache-2.0 AND Apache-2.0 WITH LLVM-exception AND BSD-2-Clause AND BSD-3-Clause AND BSL-1.0 AND MIT` |
+| [NumPy](https://numpy.org/) | Vector validation and arithmetic | BSD-3-Clause for NumPy itself; its wheels bundle components under other licences (for example OpenBLAS, and the GCC runtime under GPL-3.0-with-GCC-exception), listed in its metadata |
+| [FastAPI](https://fastapi.tiangolo.com/), [Starlette](https://www.starlette.io/), [Uvicorn](https://www.uvicorn.org/) | API framework and server | MIT; BSD-3-Clause; BSD-3-Clause |
+| [Pydantic](https://docs.pydantic.dev/), pydantic-settings | Validation and settings | MIT; MIT |
+| python-multipart | File uploads | Apache-2.0 |
+| [HTTPX](https://www.python-httpx.org/) | Ollama and Gemini HTTP calls | BSD-3-Clause |
+| pytest, pytest-cov (development only) | Tests | MIT; MIT |
+| [Ollama](https://ollama.com/) | Runs the local LLM; a separate application the user installs, not distributed here | Not listed here; see the Ollama project |
+
+**PyMuPDF.** PyMuPDF is available either under the GNU Affero General Public License v3.0 or under a commercial licence from Artifex. This repository doesn't include or redistribute PyMuPDF; it's installed from PyPI through `requirements.txt`. Anyone who deploys or redistributes an application that uses PyMuPDF, including this one, should review the applicable terms, which include conditions for software made available over a network. Artifex offers a commercial licence as an alternative to the AGPL-3.0.
+
+BM25 keyword search and Reciprocal Rank Fusion are implemented in this project and use no third-party library.

@@ -8,7 +8,7 @@ from typing import Any
 import numpy as np
 from sentence_transformers import SentenceTransformer
 
-from app.core.config import get_settings
+from app.core.config import get_settings, is_local_model_path
 from app.services.document_processing.text_chunker import TextChunk
 
 
@@ -38,14 +38,23 @@ class EmbeddedChunk:
 
 @lru_cache(maxsize=1)
 def get_embedding_model() -> SentenceTransformer:
-    """Load and cache the configured embedding model on CPU."""
+    """Load and cache the configured embedding model, at its pinned revision, on CPU.
 
-    model_name = get_settings().embedding_model_name
+    For a Hugging Face model ID the revision is always passed explicitly, so
+    the model is never resolved from the repository's mutable default branch.
+    A local model folder is loaded as it is, with no revision, because
+    Sentence Transformers ignores revisions for local folders.
+    """
+
+    settings = get_settings()
+    model_name = settings.embedding_model_name
+    revision = None if is_local_model_path(model_name) else settings.embedding_model_revision
+    source = "from its local folder" if revision is None else f"at revision '{revision}'"
     try:
-        return SentenceTransformer(model_name, device="cpu")
+        return SentenceTransformer(model_name, device="cpu", revision=revision)
     except Exception as exc:
         raise EmbeddingModelLoadError(
-            f"Failed to load embedding model '{model_name}' on CPU"
+            f"Failed to load embedding model '{model_name}' {source} on CPU"
         ) from exc
 
 
