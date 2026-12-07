@@ -1,0 +1,32 @@
+# Runtime dependencies, pinned. These exact versions install cleanly, with a
+# clean `pip check`, on Python 3.12.7 (recommended) and Python 3.10.12; see
+# "Validated environments" in README.md for what was tested on each.
+# Only packages the application imports directly are listed; their own
+# dependencies are resolved by pip.
+#
+# PyTorch is CPU-only. The extra index below provides the "+cpu" wheel, so the
+# large CUDA build from PyPI is never installed. Install with:
+#     pip install -r requirements.txt
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch==2.14.1+cpu
+
+# Embeddings and numerical work
+sentence-transformers==6.3.0
+numpy==2.2.6
+
+# PDF extraction
+PyMuPDF==1.28.2
+
+# Vector database client
+qdrant-client==1.20.0
+
+# API framework, server and settings
+fastapi==0.162.5
+starlette==1.7.0
+uvicorn==0.54.0
+python-multipart==0.0.32
+pydantic==2.14.4
+pydantic-settings==2.15.0
+
+# HTTP client for the Ollama and Gemini providers
+httpx==0.29.0
